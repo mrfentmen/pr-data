@@ -17,6 +17,7 @@ REPOS = [r.strip() for r in os.environ.get("PR_REPOS", "").split(",") if r.strip
 FOLDERS_PER_RUN = 3
 PRS_PER_FOLDER = 6
 PATCH_CAP = 20000
+SHARD_CAP = 20 * 1024 * 1024  # roll to a new numbered part file past 20 MB
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(ROOT, "state.json")
 TOKEN = os.environ.get("GITHUB_TOKEN")
@@ -106,8 +107,14 @@ def main():
             taken += 1
             time.sleep(0.1)
         if rows:
-            path = os.path.join(ROOT, "data", str(folder), "pr_dataset.jsonl")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            folder_dir = os.path.join(ROOT, "data", str(folder))
+            os.makedirs(folder_dir, exist_ok=True)
+            part = state.setdefault("parts", {}).get(str(folder), 1)
+            path = os.path.join(folder_dir, f"part-{part:04d}.jsonl")
+            if os.path.exists(path) and os.path.getsize(path) > SHARD_CAP:
+                part += 1
+                state["parts"][str(folder)] = part
+                path = os.path.join(folder_dir, f"part-{part:04d}.jsonl")
             with open(path, "a") as fh:
                 for row in rows:
                     fh.write(json.dumps(row) + "\n")
