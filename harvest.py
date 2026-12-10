@@ -78,17 +78,16 @@ def harvest_pr(repo, n):
     }
 
 def main():
-    if len(REPOS) != 10:
-        print(f"PR_REPOS must list exactly 10 repos, got {len(REPOS)}",
-              file=sys.stderr)
+    if not REPOS:
+        print("PR_REPOS is empty", file=sys.stderr)
         return 1
     state = {"seen": {}, "cursor": 0, "total_rows": 0}
     if os.path.exists(STATE):
         state = json.load(open(STATE))
-    cursor = state["cursor"] % 10
+    cursor = state["cursor"] % len(REPOS)
     added_total = 0
     for i in range(FOLDERS_PER_RUN):
-        folder = (cursor + i) % 10 + 1
+        folder = (cursor + i) % len(REPOS) + 1
         repo = REPOS[folder - 1]
         seen = set(state["seen"].get(str(folder), []))
         prs = api(f"/repos/{repo}/pulls?state=closed&sort=updated"
@@ -116,7 +115,7 @@ def main():
         added_total += taken
         merged = sum(1 for r in rows if r["outcome"] == "merged")
         print(f"folder {folder}: +{taken} rows ({merged} merged)")
-    state["cursor"] = (cursor + FOLDERS_PER_RUN) % 10
+    state["cursor"] = (cursor + FOLDERS_PER_RUN) % len(REPOS)
     state["total_rows"] = state.get("total_rows", 0) + added_total
     with open(STATE, "w") as fh:
         json.dump(state, fh, indent=1)
