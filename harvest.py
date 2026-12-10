@@ -57,9 +57,11 @@ def harvest_pr(repo, n, listed=None):
         detail = api(f"/repos/{repo}/pulls/{n}")
         if not detail:
             return None
-    files = api(f"/repos/{repo}/pulls/{n}/files?per_page=100") or []
-    comments = api(f"/repos/{repo}/pulls/{n}/comments?per_page=100") or []
-    reviews = api(f"/repos/{repo}/pulls/{n}/reviews?per_page=100") or []
+    files = api(f"/repos/{repo}/pulls/{n}/files?per_page=100")
+    comments = api(f"/repos/{repo}/pulls/{n}/comments?per_page=100")
+    reviews = api(f"/repos/{repo}/pulls/{n}/reviews?per_page=100")
+    if files is None or comments is None or reviews is None:
+        return None  # API failure: do not mark seen, retry next run
     return {
         "title": detail.get("title"), "body": detail.get("body"),
         "outcome": "merged" if detail.get("merged_at") else "closed_unmerged",
@@ -106,11 +108,16 @@ def main():
         repo = REPOS[folder - 1]
         seen = set(state["seen"].get(str(folder), []))
         rows, taken = [], 0
+        # All-folders mode alternates sides each run to fit the rate
+        # budget; rotation mode does both sides every visit.
+        side = state.get("run_parity", 0) % 2 if ALL_FOLDERS else None
         # Fresh: most recently updated closed PRs.
-        prs = api(f"/repos/{repo}/pulls?state=closed&sort=updated"
-                  f"&direction=desc&per_page=50") or []
+        prs = [] if side == 1 else api(
+            f"/repos/{repo}/pulls?state=closed&sort=updated"
+            f"&direction=desc&per_page=50") or []
+        fresh_cap = prs_per_folder if side == 0 else prs_per_folder // 2
         for pr in prs:
-            if taken >= prs_per_folder // 2:
+            if taken >= fresh_cap:
                 break
             if pr["number"] in seen:
                 continue
@@ -125,12 +132,13 @@ def main():
         # folder, so the full history drains over time.
         backfill = state.setdefault("backfill_page", {})
         page = backfill.get(str(folder), 1)
-        if page > 0:
+        if page > 0 and side != 0:
             old_prs = api(f"/repos/{repo}/pulls?state=closed&sort=created"
                           f"&direction=asc&per_page=50&page={page}") or []
             taken_old = 0
+            old_cap = prs_per_folder if side == 1 else prs_per_folder - prs_per_folder // 2
             for pr in old_prs:
-                if taken_old >= prs_per_folder - prs_per_folder // 2:
+                if taken_old >= old_cap:
                     break
                 if pr["number"] in seen:
                     continue
@@ -163,6 +171,7 @@ def main():
         merged = sum(1 for r in rows if r["outcome"] == "merged")
         print(f"folder {folder}: +{taken} rows ({merged} merged)")
     state["cursor"] = (cursor + folders_this_run) % len(REPOS)
+    state["run_parity"] = state.get("run_parity", 0) + 1
     state["total_rows"] = state.get("total_rows", 0) + added_total
     with open(STATE, "w") as fh:
         json.dump(state, fh, indent=1)
