@@ -20,6 +20,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_REPOS: ${{ secrets.PR_REPOS }}
+          HARVEST_TOKEN: ${{ secrets.HARVEST_TOKEN }}
         run: python3 harvest.py
       - name: Commit dataset growth
         run: |
