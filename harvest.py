@@ -20,7 +20,11 @@ PATCH_CAP = 20000
 SHARD_CAP = 20 * 1024 * 1024  # roll to a new numbered part file past 20 MB
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(ROOT, "state.json")
-TOKEN = os.environ.get("GITHUB_TOKEN")
+HARVEST_TOKEN = os.environ.get("HARVEST_TOKEN")
+TOKEN = HARVEST_TOKEN or os.environ.get("GITHUB_TOKEN")
+# With a personal token (5000 calls/hr) every folder is hit every run;
+# with the workflow token (1000/hr) folders rotate 3 at a time.
+ALL_FOLDERS = bool(HARVEST_TOKEN)
 
 def api(path):
     if TOKEN:
@@ -43,10 +47,16 @@ def api(path):
         return None
     return json.loads(r.stdout)
 
-def harvest_pr(repo, n):
-    detail = api(f"/repos/{repo}/pulls/{n}")
-    if not detail:
-        return None
+def harvest_pr(repo, n, listed=None):
+    # In all-folders mode the list item carries title/body/merged_at,
+    # so the detail call is skipped to fit the rate budget; additions
+    # and deletions are summed from the files response instead.
+    if listed is not None:
+        detail = listed
+    else:
+        detail = api(f"/repos/{repo}/pulls/{n}")
+        if not detail:
+            return None
     files = api(f"/repos/{repo}/pulls/{n}/files?per_page=100") or []
     comments = api(f"/repos/{repo}/pulls/{n}/comments?per_page=100") or []
     reviews = api(f"/repos/{repo}/pulls/{n}/reviews?per_page=100") or []
@@ -56,9 +66,11 @@ def harvest_pr(repo, n):
         "created_at": detail.get("created_at"),
         "closed_at": detail.get("closed_at"),
         "merged_at": detail.get("merged_at"),
-        "additions": detail.get("additions"),
-        "deletions": detail.get("deletions"),
-        "changed_files": detail.get("changed_files"),
+        "additions": detail.get("additions") if detail.get("additions") is not None
+                     else sum(f["additions"] for f in files),
+        "deletions": detail.get("deletions") if detail.get("deletions") is not None
+                     else sum(f["deletions"] for f in files),
+        "changed_files": detail.get("changed_files") or len(files),
         "commits": detail.get("commits"),
         "files": [{
             "filename": f["filename"], "status": f["status"],
@@ -87,7 +99,9 @@ def main():
         state = json.load(open(STATE))
     cursor = state["cursor"] % len(REPOS)
     added_total = 0
-    for i in range(FOLDERS_PER_RUN):
+    folders_this_run = len(REPOS) if ALL_FOLDERS else FOLDERS_PER_RUN
+    prs_per_folder = 2 if ALL_FOLDERS else PRS_PER_FOLDER
+    for i in range(folders_this_run):
         folder = (cursor + i) % len(REPOS) + 1
         repo = REPOS[folder - 1]
         seen = set(state["seen"].get(str(folder), []))
@@ -96,11 +110,11 @@ def main():
         prs = api(f"/repos/{repo}/pulls?state=closed&sort=updated"
                   f"&direction=desc&per_page=50") or []
         for pr in prs:
-            if taken >= PRS_PER_FOLDER // 2:
+            if taken >= prs_per_folder // 2:
                 break
             if pr["number"] in seen:
                 continue
-            row = harvest_pr(repo, pr["number"])
+            row = harvest_pr(repo, pr["number"], listed=pr if ALL_FOLDERS else None)
             if row is None:
                 continue
             rows.append(row)
@@ -116,11 +130,11 @@ def main():
                           f"&direction=asc&per_page=50&page={page}") or []
             taken_old = 0
             for pr in old_prs:
-                if taken_old >= PRS_PER_FOLDER - PRS_PER_FOLDER // 2:
+                if taken_old >= prs_per_folder - prs_per_folder // 2:
                     break
                 if pr["number"] in seen:
                     continue
-                row = harvest_pr(repo, pr["number"])
+                row = harvest_pr(repo, pr["number"], listed=pr if ALL_FOLDERS else None)
                 if row is None:
                     continue
                 rows.append(row)
@@ -148,7 +162,7 @@ def main():
         added_total += taken
         merged = sum(1 for r in rows if r["outcome"] == "merged")
         print(f"folder {folder}: +{taken} rows ({merged} merged)")
-    state["cursor"] = (cursor + FOLDERS_PER_RUN) % len(REPOS)
+    state["cursor"] = (cursor + folders_this_run) % len(REPOS)
     state["total_rows"] = state.get("total_rows", 0) + added_total
     with open(STATE, "w") as fh:
         json.dump(state, fh, indent=1)
