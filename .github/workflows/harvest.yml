@@ -1,0 +1,34 @@
+name: harvest
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: harvest
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  harvest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Harvest PRs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_REPOS: ${{ secrets.PR_REPOS }}
+        run: python3 harvest.py
+      - name: Commit dataset growth
+        run: |
+          git config user.name "pr-data-bot"
+          git config user.email "pr-data-bot@users.noreply.github.com"
+          git add data state.json
+          if git diff --cached --quiet; then
+            echo "no new rows"
+          else
+            git commit -m "harvest: $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi

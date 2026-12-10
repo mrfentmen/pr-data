@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Harvest pull requests and merges from 10 large public repos into a
+training dataset, incrementally, on a schedule.
+
+Layout: data/1/ ... data/10/, one folder per source repo. Rows carry
+no repo name, no URL, no author or reviewer identity: prompt, diff,
+critique, and the merged/rejected label only.
+
+The source list comes from the PR_REPOS environment variable
+(comma-separated, order = folders 1-10) so it never lands in the repo.
+Each run takes the next few folders in rotation and appends closed PRs
+it has not seen. State lives in state.json (PR numbers per folder).
+"""
+import json, os, subprocess, sys, time, urllib.request, urllib.error
+
+REPOS = [r.strip() for r in os.environ.get("PR_REPOS", "").split(",") if r.strip()]
+FOLDERS_PER_RUN = 3
+PRS_PER_FOLDER = 6
+PATCH_CAP = 20000
+ROOT = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(ROOT, "state.json")
+TOKEN = os.environ.get("GITHUB_TOKEN")
+
+def api(path):
+    if TOKEN:
+        req = urllib.request.Request("https://api.github.com" + path)
+        req.add_header("Authorization", "Bearer " + TOKEN)
+        req.add_header("Accept", "application/vnd.github+json")
+        req.add_header("User-Agent", "pr-data-harvester")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            print(f"  ! HTTP {e.code}", file=sys.stderr)
+            return None
+    gh = os.path.expanduser(
+        "~/workspace/custom-connectors/custom.legacy-github/bin/gh_api.py")
+    r = subprocess.run([sys.executable, gh, "GET", path],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        print(f"  ! {r.stderr.strip()[:120]}", file=sys.stderr)
+        return None
+    return json.loads(r.stdout)
+
+def harvest_pr(repo, n):
+    detail = api(f"/repos/{repo}/pulls/{n}")
+    if not detail:
+        return None
+    files = api(f"/repos/{repo}/pulls/{n}/files?per_page=100") or []
+    comments = api(f"/repos/{repo}/pulls/{n}/comments?per_page=100") or []
+    reviews = api(f"/repos/{repo}/pulls/{n}/reviews?per_page=100") or []
+    return {
+        "title": detail.get("title"), "body": detail.get("body"),
+        "outcome": "merged" if detail.get("merged_at") else "closed_unmerged",
+        "created_at": detail.get("created_at"),
+        "closed_at": detail.get("closed_at"),
+        "merged_at": detail.get("merged_at"),
+        "additions": detail.get("additions"),
+        "deletions": detail.get("deletions"),
+        "changed_files": detail.get("changed_files"),
+        "commits": detail.get("commits"),
+        "files": [{
+            "filename": f["filename"], "status": f["status"],
+            "additions": f["additions"], "deletions": f["deletions"],
+            "patch": (f.get("patch") or "")[:PATCH_CAP],
+            "patch_truncated": len(f.get("patch") or "") > PATCH_CAP,
+            "patch_missing": "patch" not in f,
+        } for f in files],
+        "review_comments": [{
+            "path": c.get("path"), "body": c.get("body"),
+            "diff_hunk": (c.get("diff_hunk") or "")[:4000],
+            "created_at": c.get("created_at"),
+        } for c in comments],
+        "reviews": [{
+            "state": r.get("state"), "body": r.get("body"),
+            "submitted_at": r.get("submitted_at"),
+        } for r in reviews],
+    }
+
+def main():
+    if len(REPOS) != 10:
+        print(f"PR_REPOS must list exactly 10 repos, got {len(REPOS)}",
+              file=sys.stderr)
+        return 1
+    state = {"seen": {}, "cursor": 0, "total_rows": 0}
+    if os.path.exists(STATE):
+        state = json.load(open(STATE))
+    cursor = state["cursor"] % 10
+    added_total = 0
+    for i in range(FOLDERS_PER_RUN):
+        folder = (cursor + i) % 10 + 1
+        repo = REPOS[folder - 1]
+        seen = set(state["seen"].get(str(folder), []))
+        prs = api(f"/repos/{repo}/pulls?state=closed&sort=updated"
+                  f"&direction=desc&per_page=50") or []
+        rows, taken = [], 0
+        for pr in prs:
+            if taken >= PRS_PER_FOLDER:
+                break
+            if pr["number"] in seen:
+                continue
+            row = harvest_pr(repo, pr["number"])
+            if row is None:
+                continue
+            rows.append(row)
+            seen.add(pr["number"])
+            taken += 1
+            time.sleep(0.1)
+        if rows:
+            path = os.path.join(ROOT, "data", str(folder), "pr_dataset.jsonl")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row) + "\n")
+        state["seen"][str(folder)] = sorted(seen)
+        added_total += taken
+        merged = sum(1 for r in rows if r["outcome"] == "merged")
+        print(f"folder {folder}: +{taken} rows ({merged} merged)")
+    state["cursor"] = (cursor + FOLDERS_PER_RUN) % 10
+    state["total_rows"] = state.get("total_rows", 0) + added_total
+    with open(STATE, "w") as fh:
+        json.dump(state, fh, indent=1)
+    print(f"added {added_total} rows; total {state['total_rows']}")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
