@@ -15,7 +15,7 @@ import json, os, subprocess, sys, time, urllib.request, urllib.error
 
 REPOS = [r.strip() for r in os.environ.get("PR_REPOS", "").split(",") if r.strip()]
 FOLDERS_PER_RUN = 3
-PRS_PER_FOLDER = 6
+PRS_PER_FOLDER = 6  # split: half fresh, half backfill siphon
 PATCH_CAP = 20000
 SHARD_CAP = 20 * 1024 * 1024  # roll to a new numbered part file past 20 MB
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -91,11 +91,12 @@ def main():
         folder = (cursor + i) % len(REPOS) + 1
         repo = REPOS[folder - 1]
         seen = set(state["seen"].get(str(folder), []))
+        rows, taken = [], 0
+        # Fresh: most recently updated closed PRs.
         prs = api(f"/repos/{repo}/pulls?state=closed&sort=updated"
                   f"&direction=desc&per_page=50") or []
-        rows, taken = [], 0
         for pr in prs:
-            if taken >= PRS_PER_FOLDER:
+            if taken >= PRS_PER_FOLDER // 2:
                 break
             if pr["number"] in seen:
                 continue
@@ -106,6 +107,31 @@ def main():
             seen.add(pr["number"])
             taken += 1
             time.sleep(0.1)
+        # Backfill siphon: oldest closed PRs first, page cursor per
+        # folder, so the full history drains over time.
+        backfill = state.setdefault("backfill_page", {})
+        page = backfill.get(str(folder), 1)
+        if page > 0:
+            old_prs = api(f"/repos/{repo}/pulls?state=closed&sort=created"
+                          f"&direction=asc&per_page=50&page={page}") or []
+            taken_old = 0
+            for pr in old_prs:
+                if taken_old >= PRS_PER_FOLDER - PRS_PER_FOLDER // 2:
+                    break
+                if pr["number"] in seen:
+                    continue
+                row = harvest_pr(repo, pr["number"])
+                if row is None:
+                    continue
+                rows.append(row)
+                seen.add(pr["number"])
+                taken += 1
+                taken_old += 1
+                time.sleep(0.1)
+            if len(old_prs) < 50 and all(p["number"] in seen for p in old_prs):
+                backfill[str(folder)] = 0  # history drained
+            elif old_prs and all(p["number"] in seen for p in old_prs):
+                backfill[str(folder)] = page + 1
         if rows:
             folder_dir = os.path.join(ROOT, "data", str(folder))
             os.makedirs(folder_dir, exist_ok=True)
