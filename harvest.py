@@ -11,7 +11,7 @@ The source list comes from the PR_REPOS environment variable
 Each run takes the next few folders in rotation and appends closed PRs
 it has not seen. State lives in state.json (PR numbers per folder).
 """
-import json, os, subprocess, sys, time, urllib.request, urllib.error
+import json, os, re, subprocess, sys, time, urllib.request, urllib.error
 
 REPOS = [r.strip() for r in os.environ.get("PR_REPOS", "").split(",") if r.strip()]
 FOLDERS_PER_RUN = 3
@@ -25,6 +25,43 @@ TOKEN = HARVEST_TOKEN or os.environ.get("GITHUB_TOKEN")
 # With a personal token (5000 calls/hr) every folder is hit every run;
 # with the workflow token (1000/hr) folders rotate 3 at a time.
 ALL_FOLDERS = bool(HARVEST_TOKEN)
+
+# Harvested PR text can contain live credentials people committed by
+# accident. GitHub push protection rejects any push carrying one, which
+# wedges the harvest on the same PR forever (state never lands, so the
+# same row is re-harvested every run). Redact secret-shaped strings
+# before a row is written. The row keeps its shape; the credential
+# does not survive.
+SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    re.compile(r"hf_[A-Za-z0-9]{20,}"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
+    re.compile(r"xox[baprs]-[A-Za-z0-9\-]{10,}"),
+    re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{20,}"),
+    re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'])[^"'\s]{8,}(["'])'''),
+]
+
+def redact(obj):
+    if isinstance(obj, str):
+        for pat in SECRET_PATTERNS:
+            if pat.groups == 2:
+                obj = pat.sub(r"\1<redacted-secret>\2", obj)
+            elif pat.groups == 1:
+                obj = pat.sub(r"\1<redacted-secret>", obj)
+            else:
+                obj = pat.sub("<redacted-secret>", obj)
+        return obj
+    if isinstance(obj, list):
+        return [redact(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: redact(v) for k, v in obj.items()}
+    return obj
+
 
 def api(path):
     if TOKEN:
@@ -62,7 +99,7 @@ def harvest_pr(repo, n, listed=None):
     reviews = api(f"/repos/{repo}/pulls/{n}/reviews?per_page=100")
     if files is None or comments is None or reviews is None:
         return None  # API failure: do not mark seen, retry next run
-    return {
+    return redact({
         "title": detail.get("title"), "body": detail.get("body"),
         "outcome": "merged" if detail.get("merged_at") else "closed_unmerged",
         "created_at": detail.get("created_at"),
@@ -90,7 +127,7 @@ def harvest_pr(repo, n, listed=None):
             "state": r.get("state"), "body": r.get("body"),
             "submitted_at": r.get("submitted_at"),
         } for r in reviews],
-    }
+    })
 
 def main():
     if not REPOS:
