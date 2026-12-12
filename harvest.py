@@ -17,7 +17,9 @@ REPOS = [r.strip() for r in os.environ.get("PR_REPOS", "").split(",") if r.strip
 FOLDERS_PER_RUN = 3
 PRS_PER_FOLDER = 6  # split: half fresh, half backfill siphon
 PATCH_CAP = 20000
-SHARD_CAP = 20 * 1024 * 1024  # roll to a new numbered part file past 20 MB
+SHARD_CAP = 1 * 1024 * 1024  # roll to a new numbered part file past 1 MB,
+# so every file stays small enough to open and read on GitHub.
+# A single row bigger than the cap gets a part to itself.
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(ROOT, "state.json")
 HARVEST_TOKEN = os.environ.get("HARVEST_TOKEN")
@@ -139,6 +141,63 @@ def harvest_pr(repo, n, listed=None):
         } for r in reviews],
     })
 
+def reshard_existing(state):
+    """One-time migration, safe to re-run: split any part file over
+    SHARD_CAP into 1 MB parts, preserving row order. Legacy
+    pr_dataset.jsonl files fold in at the front of their folder.
+    Runs inside the workflow checkout, so a crash before the commit
+    step leaves the repo untouched and the next run retries."""
+    data_dir = os.path.join(ROOT, "data")
+    if not os.path.isdir(data_dir):
+        return
+    for name in sorted(os.listdir(data_dir)):
+        if not name.isdigit():
+            continue
+        folder_dir = os.path.join(data_dir, name)
+        legacy = os.path.join(folder_dir, "pr_dataset.jsonl")
+        parts = sorted(f for f in os.listdir(folder_dir)
+                       if re.fullmatch(r"part-\d+\.jsonl", f))
+        def splittable(f):
+            path = os.path.join(folder_dir, f)
+            if os.path.getsize(path) <= SHARD_CAP:
+                return False
+            with open(path, "rb") as fh:  # a lone giant row cannot split
+                return sum(1 for line in fh if line.strip()) > 1
+        oversize = any(splittable(f) for f in parts)
+        if not oversize and not os.path.exists(legacy):
+            continue
+        sources = ([legacy] if os.path.exists(legacy) else []) + \
+                  [os.path.join(folder_dir, f) for f in parts]
+        tmp_paths, rows_in, rows_out = [], 0, 0
+        out, out_size = None, 0
+        for src in sources:
+            with open(src, "rb") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    rows_in += 1
+                    if out is None or (out_size > 0 and
+                                       out_size + len(line) > SHARD_CAP):
+                        if out:
+                            out.close()
+                        tmp = os.path.join(
+                            folder_dir, f"part-{len(tmp_paths) + 1:04d}.jsonl.tmp")
+                        tmp_paths.append(tmp)
+                        out, out_size = open(tmp, "wb"), 0
+                    out.write(line if line.endswith(b"\n") else line + b"\n")
+                    out_size += len(line)
+                    rows_out += 1
+        if out:
+            out.close()
+        assert rows_in == rows_out, f"folder {name}: {rows_in} in, {rows_out} out"
+        for src in sources:
+            os.remove(src)
+        for i, tmp in enumerate(tmp_paths, 1):
+            os.replace(tmp, os.path.join(folder_dir, f"part-{i:04d}.jsonl"))
+        state.setdefault("parts", {})[name] = max(len(tmp_paths), 1)
+        print(f"folder {name}: resharded {rows_in} rows into "
+              f"{len(tmp_paths)} parts")
+
 def main():
     if not REPOS:
         print("PR_REPOS is empty", file=sys.stderr)
@@ -146,6 +205,15 @@ def main():
     state = {"seen": {}, "cursor": 0, "total_rows": 0}
     if os.path.exists(STATE):
         state = json.load(open(STATE))
+    reshard_existing(state)
+    if not state.get("backfill_reset_v2"):
+        # Before this fix, a failed backfill list call (rate limit)
+        # read as an empty page and marked every folder's history
+        # drained forever. Restart the siphon from page 1; seen PRs
+        # are skipped, so nothing is harvested twice.
+        state["backfill_page"] = {}
+        state["backfill_reset_v2"] = True
+        print("backfill siphon reset to page 1 for all folders")
     cursor = state["cursor"] % len(REPOS)
     added_total = 0
     folders_this_run = len(REPOS) if ALL_FOLDERS else FOLDERS_PER_RUN
@@ -180,39 +248,61 @@ def main():
         backfill = state.setdefault("backfill_page", {})
         page = backfill.get(str(folder), 1)
         if page > 0 and side != 0:
-            old_prs = api(f"/repos/{repo}/pulls?state=closed&sort=created"
-                          f"&direction=asc&per_page=50&page={page}") or []
             taken_old = 0
             old_cap = prs_per_folder if side == 1 else prs_per_folder - prs_per_folder // 2
-            for pr in old_prs:
+            # Walk forward over fully-seen pages in the same run (up
+            # to 10) so recovery and page turns do not waste a run.
+            for _ in range(10):
+                old_prs = api(f"/repos/{repo}/pulls?state=closed&sort=created"
+                              f"&direction=asc&per_page=50&page={page}")
+                if old_prs is None:
+                    break  # API failure: keep the page, retry next run.
+                    # Never read a failure as an empty/drained history.
+                if not old_prs:
+                    break  # no closed PRs yet; recheck next run
+                for pr in old_prs:
+                    if taken_old >= old_cap:
+                        break
+                    if pr["number"] in seen:
+                        continue
+                    row = harvest_pr(repo, pr["number"],
+                                     listed=pr if ALL_FOLDERS else None)
+                    if row is None:
+                        continue
+                    rows.append(row)
+                    seen.add(pr["number"])
+                    taken += 1
+                    taken_old += 1
+                    time.sleep(0.1)
+                if not all(p["number"] in seen for p in old_prs):
+                    break  # unseen rows remain on this page
+                if len(old_prs) < 50:
+                    backfill[str(folder)] = 0  # history drained
+                    page = 0
+                    break
+                page += 1
+                backfill[str(folder)] = page
                 if taken_old >= old_cap:
                     break
-                if pr["number"] in seen:
-                    continue
-                row = harvest_pr(repo, pr["number"], listed=pr if ALL_FOLDERS else None)
-                if row is None:
-                    continue
-                rows.append(row)
-                seen.add(pr["number"])
-                taken += 1
-                taken_old += 1
-                time.sleep(0.1)
-            if len(old_prs) < 50 and all(p["number"] in seen for p in old_prs):
-                backfill[str(folder)] = 0  # history drained
-            elif old_prs and all(p["number"] in seen for p in old_prs):
-                backfill[str(folder)] = page + 1
         if rows:
             folder_dir = os.path.join(ROOT, "data", str(folder))
             os.makedirs(folder_dir, exist_ok=True)
             part = state.setdefault("parts", {}).get(str(folder), 1)
             path = os.path.join(folder_dir, f"part-{part:04d}.jsonl")
-            if os.path.exists(path) and os.path.getsize(path) > SHARD_CAP:
-                part += 1
-                state["parts"][str(folder)] = part
-                path = os.path.join(folder_dir, f"part-{part:04d}.jsonl")
-            with open(path, "a") as fh:
-                for row in rows:
-                    fh.write(json.dumps(row) + "\n")
+            size = os.path.getsize(path) if os.path.exists(path) else 0
+            fh = open(path, "a")
+            for row in rows:
+                line = json.dumps(row) + "\n"
+                if size > 0 and size + len(line) > SHARD_CAP:
+                    fh.close()
+                    part += 1
+                    state["parts"][str(folder)] = part
+                    path = os.path.join(folder_dir, f"part-{part:04d}.jsonl")
+                    size = os.path.getsize(path) if os.path.exists(path) else 0
+                    fh = open(path, "a")
+                fh.write(line)
+                size += len(line)
+            fh.close()
         state["seen"][str(folder)] = sorted(seen)
         added_total += taken
         merged = sum(1 for r in rows if r["outcome"] == "merged")
