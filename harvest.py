@@ -62,8 +62,45 @@ SECRET_PATTERNS = [
     re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)[\w\-]*?(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^"'\s,\}\]\\]{8,}'''),
 ]
 
+import base64 as _b64
+
+def _decoded_is_secret(token):
+    """Some PRs ship credentials base64/hex-encoded (decode("...")
+    in source) to dodge scanners; GitHub push protection decodes
+    them anyway and wedges the harvest. Decode long tokens and
+    redact any whose plaintext looks like a credential."""
+    candidates = []
+    if re.fullmatch(r"[0-9a-fA-F]{40,}", token) and len(token) % 2 == 0:
+        try:
+            candidates.append(bytes.fromhex(token))
+        except ValueError:
+            pass
+    if re.fullmatch(r"[A-Za-z0-9+/=_\-]{24,}", token):
+        padded = token + "=" * (-len(token) % 4)
+        for decoder in (_b64.b64decode, _b64.urlsafe_b64decode):
+            try:
+                candidates.append(decoder(padded, validate=False))
+            except Exception:
+                pass
+    for raw in candidates:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if not text.isprintable():
+            continue
+        if "googleusercontent" in text or "GOCSPX" in text:
+            return True
+        if any(pat.search(text) for pat in SECRET_PATTERNS):
+            return True
+    return False
+
 def redact(obj):
     if isinstance(obj, str):
+        obj = re.sub(r"[A-Za-z0-9+/=_\-]{24,}",
+                     lambda m: "<redacted-secret>"
+                     if _decoded_is_secret(m.group(0)) else m.group(0),
+                     obj)
         for pat in SECRET_PATTERNS:
             if pat.groups == 2:
                 obj = pat.sub(r"\1<redacted-secret>\2", obj)
