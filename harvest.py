@@ -42,9 +42,13 @@ SECRET_PATTERNS = [
     re.compile(r"sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
-    re.compile(r"GOCSPX-[A-Za-z0-9_\-]+"),
+    re.compile(r"GOCSPX[-\w]*"),
     re.compile(r"[A-Za-z0-9_\-]+\.apps\.googleusercontent\.com"),
-    re.compile(r"(?i)((?:client[_\-]?secret|client[_\-]?id|refresh[_\-]?token|access[_\-]?token)[\"']?\s*[:=]\s*[\"']?)[^\"'\s,\}\]]{8,}"),
+    # Bare Google OAuth client ID (numeric prefix, no domain).
+    re.compile(r"\b\d{6,}-[A-Za-z0-9_]{16,}\b"),
+    # Credential assignments, including camelCase keys and
+    # backslash-escaped quotes from JSON embedded in a patch.
+    re.compile(r"(?i)((?:client[_\-]?(?:secret|id)|refresh[_\-]?token|access[_\-]?token|oauth[_\-]?(?:secret|token))(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?)[^\"'\s,\}\]\\]{8,}"),
     re.compile(r"ya29\.[A-Za-z0-9_\-]{20,}"),
     re.compile(r"glpat-[A-Za-z0-9_\-]{15,}"),
     re.compile(r"npm_[A-Za-z0-9]{20,}"),
@@ -55,7 +59,7 @@ SECRET_PATTERNS = [
     re.compile(r"xox[baprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{20,}"),
-    re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'])[^"'\s]{8,}(["'])'''),
+    re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)[\w\-]*?(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^"'\s,\}\]\\]{8,}'''),
 ]
 
 def redact(obj):
