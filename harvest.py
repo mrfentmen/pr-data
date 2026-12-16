@@ -63,6 +63,10 @@ SECRET_PATTERNS = [
     re.compile(r"gsk_[A-Za-z0-9]{20,}"),
     re.compile(r"pplx-[A-Za-z0-9]{20,}"),
     re.compile(r"r8_[A-Za-z0-9]{20,}"),
+    # LangSmith tokens wedged the harvest Dec 16, 2026 (GH013,
+    # data/23): lsv2_pt_ / lsv2_sk_ personal and service keys.
+    re.compile(r"lsv2_(?:pt|sk)_[A-Za-z0-9_]{15,}"),
+    re.compile(r"ls__[A-Za-z0-9]{20,}"),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{20,}"),
     re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)[\w\-]*?(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^"'\s,\}\]\\]{8,}'''),
