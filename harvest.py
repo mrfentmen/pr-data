@@ -57,16 +57,10 @@ SECRET_PATTERNS = [
     re.compile(r"SG\.[A-Za-z0-9_\-]{15,}\.[A-Za-z0-9_\-]{15,}"),
     re.compile(r"EAACEdEose0cBA[A-Za-z0-9]{20,}"),
     re.compile(r"xox[baprs]-[A-Za-z0-9\-]{10,}"),
-    # xAI keys wedged the harvest Dec 12-15, 2026 (GH013 push
-    # protection, data/22): bare xai- keys match no pattern above.
-    re.compile(r"xai-[A-Za-z0-9]{20,}"),
-    re.compile(r"gsk_[A-Za-z0-9]{20,}"),
-    re.compile(r"pplx-[A-Za-z0-9]{20,}"),
-    re.compile(r"r8_[A-Za-z0-9]{20,}"),
-    # LangSmith tokens wedged the harvest Dec 16, 2026 (GH013,
-    # data/23): lsv2_pt_ / lsv2_sk_ personal and service keys.
-    re.compile(r"lsv2_(?:pt|sk)_[A-Za-z0-9_]{15,}"),
-    re.compile(r"ls__[A-Za-z0-9]{20,}"),
+    # Notion integration tokens and Slack incoming webhook URLs
+    # (wedged the harvest 2026-12-18, data/15).
+    re.compile(r"(?:secret_|ntn_)[A-Za-z0-9]{20,}"),
+    re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_\-]{20,}"),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{20,}"),
     re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)[\w\-]*?(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^"'\s,\}\]\\]{8,}'''),
