@@ -42,6 +42,9 @@ SECRET_PATTERNS = [
     re.compile(r"sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
+    # New Google auth keys (AQ.Ab..., bound to a service account)
+    # wedged the harvest 2026-12-26, data/20. AIza pattern misses them.
+    re.compile(r"AQ\.[A-Za-z0-9_\-]{20,}"),
     re.compile(r"GOCSPX[-\w]*"),
     re.compile(r"[A-Za-z0-9_\-]+\.apps\.googleusercontent\.com"),
     # Bare Google OAuth client ID (numeric prefix, no domain).
