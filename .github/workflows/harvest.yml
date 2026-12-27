@@ -12,7 +12,12 @@ jobs:
   harvest:
     runs-on: ubuntu-latest
     steps:
+      # ref: main, not the trigger sha. Runs queue behind the
+      # concurrency group, so the trigger sha is stale by job start
+      # and the push is rejected fetch-first (alternating failures).
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
