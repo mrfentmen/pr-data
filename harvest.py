@@ -67,6 +67,13 @@ SECRET_PATTERNS = [
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{20,}"),
     re.compile(r'''(?i)((?:api[_\-]?key|secret|token|password|passwd)[\w\-]*?(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)[^"'\s,\}\]\\]{8,}'''),
+    # Lark/Feishu application secrets wedged the harvest 2026-12-30,
+    # data/43. The bare secret is a 32-char token with no prefix, so
+    # catch it by its assignment name and by Lark/Feishu context, and
+    # redact the cli_ app id that travels with it.
+    re.compile(r"(?i)((?:(?:app|application)[_\-]?(?:secret|key)|appSecret)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?)[^\"'\s,\}\]\\]{8,}"),
+    re.compile(r"(?i)(?:lark|feishu)[^\n]{0,120}?\b[A-Za-z0-9]{32}\b"),
+    re.compile(r"\bcli_[A-Za-z0-9]{16,}\b"),
 ]
 
 import base64 as _b64
